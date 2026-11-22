@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { createRateLimiter } from './lib/rateLimiter.js';
 
 const OLX_API = 'https://www.olx.ua/api/v1/offers/';
 
@@ -23,16 +24,30 @@ let blockedUntil = 0;
 
 export class OlxBackoffError extends Error {}
 
+// Hard cap on requests from this server to OLX, however many users there are
+// (retries included). When there is more to poll than the cap allows, the
+// poller stretches check intervals instead of sending more requests.
+export const OLX_MAX_REQUESTS_PER_MIN = Number(process.env.OLX_MAX_REQUESTS_PER_MIN) || 30;
+const limiter = createRateLimiter(OLX_MAX_REQUESTS_PER_MIN);
+
+export function olxNextSlotAt() {
+	return limiter.nextSlotAt();
+}
+
+export function olxPaused() {
+	return Date.now() < blockedUntil;
+}
+
 // OLX caches the results of each distinct request for ~6 minutes, so an
 // identical poll keeps getting the same stale page while new listings are
-// already visible to other requests. Each search cycles its page size, so
-// a request repeats only after 11 polls — far longer than the cache lives.
+// already visible to other requests. Each request cycles its page size, so
+// a URL repeats only after 11 polls — far longer than the cache lives.
 const PAGE_SIZES = [40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50];
 const pollCounts = new Map();
 
-function nextPageSize(searchId) {
-	const count = pollCounts.get(searchId) ?? 0;
-	pollCounts.set(searchId, count + 1);
+function nextPageSize(requestKey) {
+	const count = pollCounts.get(requestKey) ?? 0;
+	pollCounts.set(requestKey, count + 1);
 	return PAGE_SIZES[count % PAGE_SIZES.length];
 }
 
@@ -66,8 +81,11 @@ function normalizeItem(offer) {
 	};
 }
 
-export async function searchOlx(search) {
-	if (Date.now() < blockedUntil) {
+// requestKey identifies the request (the poller shares one request between
+// identical searches), so page-size cycling survives a change of which
+// search happens to represent the group
+export async function searchOlx(search, requestKey = search.id) {
+	if (olxPaused()) {
 		throw new OlxBackoffError('OLX polling paused (backoff)');
 	}
 
@@ -75,7 +93,7 @@ export async function searchOlx(search) {
 		offset: '0',
 		// busy queries get many refreshes a minute — a wide page keeps a few
 		// minutes of activity in view between polls
-		limit: String(nextPageSize(search.id)),
+		limit: String(nextPageSize(requestKey)),
 		query: search.query,
 		// OLX's "newest" order: by last refresh time (activation after moderation,
 		// or a seller bumping an old ad), not creation time. The API ignores the
@@ -112,6 +130,8 @@ export async function searchOlx(search) {
 }
 
 async function requestOffers(url) {
+	await limiter.take();
+
 	let response;
 	try {
 		response = await axios.get(url, { headers: HEADERS });
