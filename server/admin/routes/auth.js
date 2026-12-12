@@ -6,6 +6,8 @@ import { parseCookies, randomToken, requireAuth, requireCsrf, safeEqual } from '
 import { writeAudit } from '../audit.js';
 
 const LOGIN_CSRF_COOKIE = 'admin.lcsrf';
+// Shape of randomToken(): 32 random bytes in base64url
+const LOGIN_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 
 // Used when the username is wrong, so a failed login takes the same time
 // whether or not the user exists
@@ -15,9 +17,13 @@ export function authRouter({ pool, config }) {
 	const router = express.Router();
 
 	// Before login there is no session, so the login form is protected with a
-	// double-submit token: random value in a strict httpOnly cookie + form field
+	// double-submit token: random value in a strict httpOnly cookie + form field.
+	// An existing token is reused, so a second GET /login (another tab, or the
+	// browser's favicon request redirected here) does not invalidate a form
+	// that is already open.
 	function renderLogin(req, res, status = 200, error = null) {
-		const token = randomToken();
+		const existing = parseCookies(req.headers.cookie)[LOGIN_CSRF_COOKIE];
+		const token = typeof existing === 'string' && LOGIN_TOKEN_RE.test(existing) ? existing : randomToken();
 		res.cookie(LOGIN_CSRF_COOKIE, token, {
 			httpOnly: true,
 			sameSite: 'strict',

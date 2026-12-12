@@ -102,6 +102,19 @@ describe('admin panel auth', { skip: skipReason }, () => {
 		assert.equal(res.headers['set-cookie']?.some((c) => c.startsWith('admin.sid=')) ?? false, false);
 	});
 
+	it('keeps an open login form valid when /login or the favicon is requested again', async () => {
+		const agent = request.agent(app);
+		const page = await agent.get('/login');
+
+		const favicon = await agent.get('/favicon.ico').set('Accept', 'image/avif,image/webp,image/*,*/*;q=0.8');
+		assert.equal(favicon.status, 204);
+		await agent.get('/login');
+
+		const res = await agent.post('/login').type('form').send({ _csrf: csrfFrom(page.text), username: USER, password: PASSWORD });
+		assert.equal(res.status, 303);
+		assert.equal(res.headers.location, '/');
+	});
+
 	it('rejects a wrong password and audits the attempt', async () => {
 		const agent = request.agent(app);
 		const res = await login(agent, { password: 'wrong password!!' });

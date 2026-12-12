@@ -54,6 +54,10 @@ export function createApp({ pool, config, log = console.log }) {
 
 	app.use('/static', express.static(path.join(__dirname, 'public'), { maxAge: '1h', index: false }));
 
+	// Browsers request this on every page; without it the request would be
+	// redirected to /login like any other page
+	app.get('/favicon.ico', (req, res) => res.status(204).end());
+
 	// Nothing below may be cached by the browser or a proxy
 	app.use((req, res, next) => {
 		res.set('Cache-Control', 'no-store');
